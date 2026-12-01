@@ -480,17 +480,30 @@ async function modcrLoadSuggestions(){
   const works = await modcrFetchWorks();
   const idx = { literature: new Map(), exhibitions: new Map(), provenance: new Map(),
     medium: new Map(), collection: new Map(), photoCredit: new Map(), dimensions: new Map(),
-    inscriptions: new Map(), titleSource: new Map() };
+    inscriptions: new Map(), titleSource: new Map(), auctionHouse: new Map() };
   const add = (k, v) => { v = (v || '').trim(); if(v) idx[k].set(v, (idx[k].get(v) || 0) + 1); };
   for(const w of works){
     for(const k of ['literature','exhibitions','provenance']) String(w[k] || '').split('\n').forEach(l => add(k, l));
     for(const k of ['medium','collection','photoCredit','dimensions','inscriptions','titleSource']) add(k, w[k]);
+    for(const r of (Array.isArray(w.auctionHistory) ? w.auctionHistory : [])) add('auctionHouse', r && r.house);
   }
   _modcrSuggestIdx = idx;
   return idx;
 }
+// Any other table column: key 'table.column' (e.g. 'exhibitions.venue'), cached per page.
+const _modcrColCache = {};
+async function modcrSuggestSource(key){
+  if(key.indexOf('.') < 0) return (await modcrLoadSuggestions())[key] || new Map();
+  if(_modcrColCache[key]) return _modcrColCache[key];
+  const [table, col] = key.split('.');
+  const { data, error } = await modcrSupabase.from(table).select(col).not(col, 'is', null).limit(5000);
+  if(error) throw error;
+  const m = new Map();
+  for(const r of data || []) String(r[col] || '').split('\n').forEach(l => { l = l.trim(); if(l) m.set(l, (m.get(l) || 0) + 1); });
+  return (_modcrColCache[key] = m);
+}
 // Call after saving a work so newly typed lines are suggested next time.
-function modcrResetSuggestions(){ _modcrSuggestIdx = null; }
+function modcrResetSuggestions(){ _modcrSuggestIdx = null; for(const k in _modcrColCache) delete _modcrColCache[k]; }
 function modcrAttachSuggest(el, key, mode){
   if(!el || el._suggestBound) return;
   el._suggestBound = true;
@@ -529,14 +542,14 @@ function modcrAttachSuggest(el, key, mode){
     el.focus();
   };
   const update = async () => {
-    let idx; try{ idx = await modcrLoadSuggestions(); }catch(e){ return; }
+    let src; try{ src = await modcrSuggestSource(key); }catch(e){ return; }
     range = currentLine();
     const q = strip(range.text).trim().toLowerCase();
     if(q.length < 2){ close(); return; }
     const have = new Set(el.value.split('\n').map(l => l.trim()));
     const words = q.split(/\s+/);
     const scored = [];
-    for(const [t, n] of idx[key]){
+    for(const [t, n] of src){
       if(have.has(t)) continue;
       const p = strip(t).toLowerCase();
       if(p === q) continue;
@@ -566,6 +579,16 @@ function modcrAttachSuggest(el, key, mode){
   });
   window.addEventListener('scroll', () => { if(!menu.hidden) place(); }, true);
 }
+// Any <input>/<textarea> with data-suggest="key[:line|value]" gets type-ahead the first time
+// it is focused (works for fields rendered later, too). key is a works field name
+// (literature, medium, ...) or 'table.column'.
+document.addEventListener('focusin', e => {
+  const el = e.target;
+  if(el && el.dataset && el.dataset.suggest && !el._suggestBound){
+    const [key, mode] = el.dataset.suggest.split(':');
+    modcrAttachSuggest(el, key, mode || 'value');
+  }
+});
 async function modcrInitFormSuggestions(map){
   try{ await modcrLoadSuggestions(); }catch(e){ return; }
   for(const id in map){ const [key, mode] = map[id]; modcrAttachSuggest(document.getElementById(id), key, mode); }
