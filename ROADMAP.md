@@ -420,3 +420,7 @@ a photo of how a piece looked in print). Text stays; photos are additive.
 ### Reorder + delete everywhere photos are uploaded (2026-11-16)
 - Done: shared `modcrMakeReorderable`/`modcrNudge` (drag or ‹ › buttons), saved as sort_order, for Intake exhibition photos, per-citation clippings, and the Exhibitions page installation/press photos; each has a visible Delete. Work photos and Series photos already had it.
 - Open: other upload areas (Sources/Researcher source pages, annotations) not yet audited for reorder.
+
+### Type-ahead suggestions (2026-12-01)
+- Done (intake v135): as you type in Publications / Exhibition History / Provenance, earlier lines from any work are offered; picking one fills the whole line. Medium, Collection, Photo credit, Dimensions, Inscriptions and Title source suggest earlier values. Keyboard (arrows, Enter/Tab, Esc) and tap supported.
+- Open: not yet on the Draft/Researcher/Exhibitions pages; no fuzzy matching beyond word-contains; suggestion list only refreshes after a save.

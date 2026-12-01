@@ -469,6 +469,108 @@ async function modcrExtractClippingText(file){
   return (data && data.text) || '';
 }
 
+// ---- Type-ahead suggestions drawn from what is already in the catalogue ----
+// modcrLoadSuggestions() reads every work once and indexes the lines/values already
+// typed (citations, exhibition lines, provenance, medium, collection, ...).
+// modcrAttachSuggest(el, key, 'line'|'value') then offers matching earlier entries
+// as you type; picking one (click, tap, Enter or Tab) fills the whole line/value.
+let _modcrSuggestIdx = null;
+async function modcrLoadSuggestions(){
+  if(_modcrSuggestIdx) return _modcrSuggestIdx;
+  const works = await modcrFetchWorks();
+  const idx = { literature: new Map(), exhibitions: new Map(), provenance: new Map(),
+    medium: new Map(), collection: new Map(), photoCredit: new Map(), dimensions: new Map(),
+    inscriptions: new Map(), titleSource: new Map() };
+  const add = (k, v) => { v = (v || '').trim(); if(v) idx[k].set(v, (idx[k].get(v) || 0) + 1); };
+  for(const w of works){
+    for(const k of ['literature','exhibitions','provenance']) String(w[k] || '').split('\n').forEach(l => add(k, l));
+    for(const k of ['medium','collection','photoCredit','dimensions','inscriptions','titleSource']) add(k, w[k]);
+  }
+  _modcrSuggestIdx = idx;
+  return idx;
+}
+// Call after saving a work so newly typed lines are suggested next time.
+function modcrResetSuggestions(){ _modcrSuggestIdx = null; }
+function modcrAttachSuggest(el, key, mode){
+  if(!el || el._suggestBound) return;
+  el._suggestBound = true;
+  const strip = t => t.replace(/<[^>]+>/g, '');
+  const menu = document.createElement('div');
+  menu.className = 'modcr-suggest'; menu.hidden = true;
+  menu.style.cssText = 'position:absolute;z-index:500;background:#fff;border:1px solid #cfcbc4;box-shadow:0 6px 18px rgba(0,0,0,.14);max-height:260px;overflow:auto;font:13px/1.45 Inter,sans-serif;';
+  document.body.appendChild(menu);
+  let items = [], sel = -1, range = null;
+  const close = () => { menu.hidden = true; items = []; sel = -1; };
+  const currentLine = () => {
+    if(mode === 'value') return { start: 0, end: el.value.length, text: el.value };
+    const pos = el.selectionStart, v = el.value;
+    const start = v.lastIndexOf('\n', pos - 1) + 1;
+    let end = v.indexOf('\n', pos); if(end < 0) end = v.length;
+    return { start, end, text: v.slice(start, end) };
+  };
+  const paint = () => {
+    menu.innerHTML = items.map((t, i) =>
+      `<div data-i="${i}" style="padding:6px 10px;cursor:pointer;border-bottom:1px solid #eeecea;${i === sel ? 'background:#f0ede8;' : ''}">${strip(t).replace(/&/g,'&amp;').replace(/</g,'&lt;')}</div>`).join('');
+  };
+  const place = () => {
+    const r = el.getBoundingClientRect();
+    menu.style.left = (r.left + window.scrollX) + 'px';
+    menu.style.top = (r.bottom + window.scrollY + 2) + 'px';
+    menu.style.width = Math.max(r.width, 260) + 'px';
+  };
+  const choose = i => {
+    if(i < 0 || i >= items.length || !range) return;
+    const t = items[i];
+    el.value = el.value.slice(0, range.start) + t + el.value.slice(range.end);
+    const caret = range.start + t.length;
+    el.setSelectionRange(caret, caret);
+    close();
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.focus();
+  };
+  const update = async () => {
+    let idx; try{ idx = await modcrLoadSuggestions(); }catch(e){ return; }
+    range = currentLine();
+    const q = strip(range.text).trim().toLowerCase();
+    if(q.length < 2){ close(); return; }
+    const have = new Set(el.value.split('\n').map(l => l.trim()));
+    const words = q.split(/\s+/);
+    const scored = [];
+    for(const [t, n] of idx[key]){
+      if(have.has(t)) continue;
+      const p = strip(t).toLowerCase();
+      if(p === q) continue;
+      if(!words.every(w => p.includes(w))) continue;
+      scored.push({ t, s: (p.startsWith(q) ? 0 : 1) * 1000 - n });
+    }
+    scored.sort((a, b) => a.s - b.s);
+    items = scored.slice(0, 6).map(x => x.t);
+    sel = -1;
+    if(!items.length){ close(); return; }
+    paint(); place(); menu.hidden = false;
+  };
+  el.addEventListener('input', update);
+  el.addEventListener('keydown', e => {
+    if(menu.hidden) return;
+    if(e.key === 'ArrowDown'){ e.preventDefault(); sel = (sel + 1) % items.length; paint(); }
+    else if(e.key === 'ArrowUp'){ e.preventDefault(); sel = (sel - 1 + items.length) % items.length; paint(); }
+    else if((e.key === 'Enter' || e.key === 'Tab') && sel >= 0){ e.preventDefault(); choose(sel); }
+    else if(e.key === 'Tab' && sel < 0 && mode === 'line'){ /* leave Tab alone unless a suggestion is highlighted */ }
+    else if(e.key === 'Escape'){ close(); }
+  });
+  el.addEventListener('blur', () => setTimeout(close, 180));
+  // pointerdown (not click) so a tap on a phone registers before the field loses focus
+  menu.addEventListener('pointerdown', e => {
+    const d = e.target.closest('[data-i]'); if(!d) return;
+    e.preventDefault(); choose(parseInt(d.dataset.i, 10));
+  });
+  window.addEventListener('scroll', () => { if(!menu.hidden) place(); }, true);
+}
+async function modcrInitFormSuggestions(map){
+  try{ await modcrLoadSuggestions(); }catch(e){ return; }
+  for(const id in map){ const [key, mode] = map[id]; modcrAttachSuggest(document.getElementById(id), key, mode); }
+}
+
 // ---- Shared text-cleanup helpers (research_finds -> staged_works -> intake) ----
 // Kept here, not duplicated per page, so title/tag parsing behaves
 // identically wherever it runs: at auto-promotion time (Researcher's Desk),
